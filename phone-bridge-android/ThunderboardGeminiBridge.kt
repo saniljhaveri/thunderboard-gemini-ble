@@ -36,8 +36,9 @@ import java.util.concurrent.TimeUnit
 @SuppressLint("MissingPermission")
 class ThunderboardGeminiBridge(
     private val context: Context,
-    private val geminiApiKey: String,
-    private val model: String = "gemini-2.5-flash-native-audio-preview-12-2025",
+    private val geminiCredential: String,
+    private val model: String = "gemini-live-1",
+    private val useEphemeralToken: Boolean = false,
     private val onStatus: (String) -> Unit = {}
 ) {
     private val bluetoothManager =
@@ -55,6 +56,7 @@ class ThunderboardGeminiBridge(
     @Volatile private var setupComplete = false
     @Volatile private var muted = false
     @Volatile private var listening = false
+    @Volatile private var lastLedPayload: ByteArray? = null
     private var audioTrack: AudioTrack? = null
 
     private val scanCallback = object : ScanCallback() {
@@ -90,14 +92,19 @@ class ThunderboardGeminiBridge(
         gatt?.close()
         gatt = null
         ledChar = null
+        lastLedPayload = null
         onStatus("Disconnected")
     }
 
     private fun connectGeminiLive() {
         if (ws != null) return
         ensureAudioTrack()
-        val url = "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta." +
-            "GenerativeService.BidiGenerateContent?key=$geminiApiKey"
+        val base = "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService"
+        val url = if (useEphemeralToken) {
+            "$base.BidiGenerateContentConstrained?access_token=$geminiCredential"
+        } else {
+            "$base.BidiGenerateContent?key=$geminiCredential"
+        }
         ws = httpClient.newWebSocket(Request.Builder().url(url).build(), object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
                 val setup = JSONObject().put(
@@ -172,11 +179,15 @@ class ThunderboardGeminiBridge(
 
     private fun writeLed(
         mode: ThunderboardProtocol.LedMode,
-        mic: ThunderboardProtocol.MicControl = ThunderboardProtocol.MicControl.AUTO_IMU
+        mic: ThunderboardProtocol.MicControl = ThunderboardProtocol.MicControl.NO_CHANGE
     ) {
         val g = gatt ?: return
         val ch = ledChar ?: return
         val payload = ThunderboardProtocol.encodeLedCommand(mode, mic)
+        if (mic == ThunderboardProtocol.MicControl.NO_CHANGE && payload.contentEquals(lastLedPayload)) {
+            return
+        }
+        lastLedPayload = payload
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             g.writeCharacteristic(ch, payload, BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE)
         } else {
@@ -199,6 +210,7 @@ class ThunderboardGeminiBridge(
                     )
                 }
             } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
+                lastLedPayload = null
                 onStatus("BRD4166A disconnected")
             }
         }
@@ -210,6 +222,7 @@ class ThunderboardGeminiBridge(
         override fun onServicesDiscovered(g: BluetoothGatt, status: Int) {
             val svc = g.getService(ThunderboardProtocol.SERVICE_UUID) ?: return
             ledChar = svc.getCharacteristic(ThunderboardProtocol.LED_CHAR_UUID)
+            lastLedPayload = null
             cccdQueue.clear()
             svc.getCharacteristic(ThunderboardProtocol.AUDIO_CHAR_UUID)?.let(cccdQueue::addLast)
             svc.getCharacteristic(ThunderboardProtocol.IMU_CHAR_UUID)?.let(cccdQueue::addLast)
@@ -258,33 +271,34 @@ class ThunderboardGeminiBridge(
             }
             ThunderboardProtocol.IMU_CHAR_UUID -> {
                 val evt = ThunderboardProtocol.parseImuPacket(bytes) ?: return
+                lastLedPayload = null
                 onStatus("IMU: ${evt.gesture} (${evt.posture})")
                 when (evt.gesture) {
                     "raise_to_talk" -> if (!muted) {
                         listening = true
-                        writeLed(ThunderboardProtocol.LedMode.LISTENING, ThunderboardProtocol.MicControl.FORCE_STREAM_ON)
+                        writeLed(ThunderboardProtocol.LedMode.LISTENING, ThunderboardProtocol.MicControl.STREAM_ON)
                     }
                     "lower_idle" -> {
                         listening = false
                         sendAudioStreamEnd()
-                        writeLed(ThunderboardProtocol.LedMode.THINKING)
+                        writeLed(ThunderboardProtocol.LedMode.THINKING, ThunderboardProtocol.MicControl.STREAM_OFF)
                     }
                     "flip_face_down" -> {
                         muted = true
                         listening = false
                         interruptPlayback()
                         sendAudioStreamEnd()
-                        writeLed(ThunderboardProtocol.LedMode.MUTED, ThunderboardProtocol.MicControl.FORCE_MUTE)
+                        writeLed(ThunderboardProtocol.LedMode.MUTED, ThunderboardProtocol.MicControl.MUTE)
                     }
                     "flip_face_up" -> {
                         muted = false
-                        writeLed(ThunderboardProtocol.LedMode.IDLE)
+                        writeLed(ThunderboardProtocol.LedMode.IDLE, ThunderboardProtocol.MicControl.STREAM_OFF)
                     }
                     "shake" -> {
                         listening = false
                         interruptPlayback()
                         sendAudioStreamEnd()
-                        writeLed(ThunderboardProtocol.LedMode.IDLE)
+                        writeLed(ThunderboardProtocol.LedMode.IDLE, ThunderboardProtocol.MicControl.STREAM_OFF)
                     }
                     "double_tap", "button0_press" -> {
                         listening = !listening
@@ -292,7 +306,7 @@ class ThunderboardGeminiBridge(
                         if (!listening) sendAudioStreamEnd()
                         writeLed(
                             if (listening) ThunderboardProtocol.LedMode.LISTENING else ThunderboardProtocol.LedMode.IDLE,
-                            if (listening) ThunderboardProtocol.MicControl.FORCE_STREAM_ON else ThunderboardProtocol.MicControl.AUTO_IMU
+                            if (listening) ThunderboardProtocol.MicControl.STREAM_ON else ThunderboardProtocol.MicControl.STREAM_OFF
                         )
                     }
                 }

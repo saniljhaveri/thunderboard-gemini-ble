@@ -3,9 +3,11 @@
  * Streams 16 kHz PCM from the BRD4166A mic, plays 24 kHz PCM replies via Web Audio API,
  * and exposes Thunderboard hardware tools (RGB LEDs + IMU posture) directly to Gemini.
  */
+export const DEFAULT_GEMINI_LIVE_MODEL = "gemini-live-1";
+
 export class GeminiLiveClient {
   constructor({
-    model = "gemini-2.5-flash-native-audio-preview-12-2025",
+    model = DEFAULT_GEMINI_LIVE_MODEL,
     onState,
     onTranscript,
     onToolCall,
@@ -19,6 +21,7 @@ export class GeminiLiveClient {
 
     this.ws = null;
     this.setupComplete = false;
+    this.currentState = "disconnected";
     this.audioCtx = null;
     this.nextPlayTime = 0;
     this.activeSources = new Set();
@@ -28,18 +31,42 @@ export class GeminiLiveClient {
     return this.ws && this.ws.readyState === WebSocket.OPEN && this.setupComplete;
   }
 
-  connect(apiKey) {
-    if (!apiKey || !apiKey.trim()) {
-      this.onError("Enter your Gemini API key first.");
+  _emitState(nextState) {
+    if (this.currentState === nextState) return;
+    this.currentState = nextState;
+    this.onState(nextState);
+  }
+
+  /**
+   * Connects to Gemini Live API using either:
+   * - authMode === "api_key": BidiGenerateContent?key=<apiKey> (quick local prototyping)
+   * - authMode === "ephemeral_token": BidiGenerateContentConstrained?access_token=<token>
+   *   (recommended for browser clients; mint tokens server-side via /v1beta/auth_tokens)
+   */
+  connect(credential, { authMode = "api_key", model } = {}) {
+    const trimmed = (credential || "").trim();
+    if (!trimmed) {
+      this.onError(
+        authMode === "ephemeral_token"
+          ? "Enter a Gemini ephemeral token first."
+          : "Enter your Gemini API key first."
+      );
       return;
     }
+    if (model && model.trim()) {
+      this.model = model.trim();
+    }
+
     this.disconnect();
-    this.onState("connecting");
+    this._emitState("connecting");
     this.ensureAudioContext();
 
+    const base =
+      "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService";
     const url =
-      "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta." +
-      `GenerativeService.BidiGenerateContent?key=${encodeURIComponent(apiKey.trim())}`;
+      authMode === "ephemeral_token"
+        ? `${base}.BidiGenerateContentConstrained?access_token=${encodeURIComponent(trimmed)}`
+        : `${base}.BidiGenerateContent?key=${encodeURIComponent(trimmed)}`;
 
     this.ws = new WebSocket(url);
 
@@ -95,17 +122,24 @@ export class GeminiLiveClient {
     };
 
     this.ws.onmessage = async (event) => {
-      const raw = typeof event.data === "string" ? event.data : await event.data.text();
-      await this.handleServerMessage(raw);
+      try {
+        const raw = typeof event.data === "string" ? event.data : await event.data.text();
+        await this.handleServerMessage(raw);
+      } catch (err) {
+        this.onError(`Message handling error: ${err.message}`);
+      }
     };
 
     this.ws.onerror = () => {
       this.onError("Gemini Live WebSocket connection error.");
     };
 
-    this.ws.onclose = () => {
+    this.ws.onclose = (ev) => {
       this.setupComplete = false;
-      this.onState("disconnected");
+      if (ev.code !== 1000 && ev.reason) {
+        this.onError(`Gemini Live closed (${ev.code}): ${ev.reason}`);
+      }
+      this._emitState("disconnected");
     };
   }
 
@@ -157,7 +191,7 @@ export class GeminiLiveClient {
       this.nextPlayTime = this.audioCtx.currentTime;
     }
     if (this.setupComplete) {
-      this.onState("ready");
+      this._emitState("ready");
     }
   }
 
@@ -172,9 +206,13 @@ export class GeminiLiveClient {
       }
       this.ws = null;
     }
-    this.onState("disconnected");
+    this._emitState("disconnected");
   }
 
+  /**
+   * Call synchronously inside a user-gesture handler (e.g. button click) before any `await`
+   * so mobile Safari / Bluefy allows audio playback.
+   */
   ensureAudioContext() {
     if (!this.audioCtx) {
       const AudioCtx = window.AudioContext || window.webkitAudioContext;
@@ -182,7 +220,7 @@ export class GeminiLiveClient {
       this.nextPlayTime = this.audioCtx.currentTime;
     }
     if (this.audioCtx.state === "suspended") {
-      this.audioCtx.resume();
+      this.audioCtx.resume().catch(() => {});
     }
   }
 
@@ -195,6 +233,8 @@ export class GeminiLiveClient {
 
     const view = new DataView(bytes.buffer);
     const sampleCount = Math.floor(len / 2);
+    if (sampleCount === 0) return;
+
     const buffer = this.audioCtx.createBuffer(1, sampleCount, 24000);
     const channel = buffer.getChannelData(0);
     for (let i = 0; i < sampleCount; i++) {
@@ -221,7 +261,7 @@ export class GeminiLiveClient {
 
     if (msg.setupComplete) {
       this.setupComplete = true;
-      this.onState("ready");
+      this._emitState("ready");
       return;
     }
 
@@ -249,13 +289,13 @@ export class GeminiLiveClient {
     for (const part of parts) {
       if (part.text) this.onTranscript(part.text);
       if (part.inlineData?.mimeType?.startsWith("audio/pcm") && part.inlineData.data) {
-        this.onState("speaking");
+        this._emitState("speaking");
         this.playPcm24kBase64(part.inlineData.data);
       }
     }
 
     if (sc.turnComplete) {
-      this.onState("ready");
+      this._emitState("ready");
     }
   }
 }

@@ -47,9 +47,10 @@ export const LED_MODES = {
 };
 
 export const MIC_CONTROL = {
-  auto_imu: 0,
-  force_stream_on: 1,
-  force_mute: 2,
+  no_change: 0,
+  stream_on: 1,
+  mute: 2,
+  stream_off: 3,
 };
 
 function clamp(v, lo, hi) {
@@ -98,10 +99,14 @@ export function decodeAdpcmPacket(bytes) {
   };
 }
 
-/** Encodes Int16Array mono PCM into a wire-format BLE IMA-ADPCM packet (for tests / simulator). */
-export function encodeAdpcmPacket(seq, flags, samples) {
-  let predictor = samples.length > 0 ? samples[0] : 0;
-  let index = 0;
+/**
+ * Encodes Int16Array mono PCM into a wire-format BLE IMA-ADPCM packet (for tests / simulator).
+ * Pass an optional `state = { predictor: 0, index: 0 }` object to carry encoder state across
+ * packets (matching the C firmware).
+ */
+export function encodeAdpcmPacket(seq, flags, samples, state = null) {
+  let predictor = state ? clamp(state.predictor, -32768, 32767) : (samples.length > 0 ? samples[0] : 0);
+  let index = state ? clamp(state.index, 0, 88) : 0;
   const out = new Uint8Array(6 + Math.ceil(samples.length / 2));
   const view = new DataView(out.buffer);
   view.setUint16(0, seq, true);
@@ -143,6 +148,10 @@ export function encodeAdpcmPacket(seq, flags, samples) {
     const hi = i + 1 < samples.length ? encodeNibble(samples[i + 1]) : 0;
     out[pos++] = lo | (hi << 4);
   }
+  if (state) {
+    state.predictor = predictor;
+    state.index = index;
+  }
   return out;
 }
 
@@ -165,9 +174,9 @@ export function parseImuPacket(bytes) {
 }
 
 /** Encodes a 6-byte RGB LED + mic control command for THUNDERBOARD_LED_CHAR_UUID. */
-export function encodeLedCommand(modeName, micControlName = "auto_imu", rgbOverride = null) {
+export function encodeLedCommand(modeName, micControlName = "no_change", rgbOverride = null) {
   const preset = LED_MODES[modeName] || LED_MODES.idle;
   const [r, g, b] = rgbOverride || preset.rgb;
-  const mic = MIC_CONTROL[micControlName] ?? MIC_CONTROL.auto_imu;
+  const mic = MIC_CONTROL[micControlName] ?? MIC_CONTROL.no_change;
   return new Uint8Array([preset.code, r & 0xff, g & 0xff, b & 0xff, preset.brightness & 0xff, mic]);
 }

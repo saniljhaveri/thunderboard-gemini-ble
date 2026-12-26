@@ -58,7 +58,21 @@ static uint8_t encode_nibble(int16_t sample, int32_t *predictor, int32_t *index)
     return nibble;
 }
 
+void tb_adpcm_reset(struct tb_adpcm_state *st)
+{
+    st->predictor = 0;
+    st->index = 0;
+}
+
+int16_t tb_i2s_word_to_pcm16(int32_t raw)
+{
+    /* Arithmetic shift keeps the top 16 bits of the 24-bit sample; saturate for safety. */
+    int32_t v = raw / 65536;
+    return (int16_t)clamp_i32(v, -32768, 32767);
+}
+
 size_t tb_adpcm_encode_packet(
+    struct tb_adpcm_state *st,
     uint16_t seq,
     uint8_t flags,
     const int16_t *samples,
@@ -67,12 +81,12 @@ size_t tb_adpcm_encode_packet(
     size_t out_buf_len)
 {
     size_t needed = TB_AUDIO_HEADER_BYTES + ((num_samples + 1U) / 2U);
-    if (!out_buf || out_buf_len < needed) {
+    if (!st || !out_buf || out_buf_len < needed || (num_samples > 0 && !samples)) {
         return 0;
     }
 
-    int32_t predictor = (num_samples > 0 && samples) ? samples[0] : 0;
-    int32_t index = 0;
+    int32_t predictor = clamp_i32(st->predictor, -32768, 32767);
+    int32_t index = clamp_i32(st->index, 0, 88);
 
     out_buf[0] = (uint8_t)(seq & 0xFFU);
     out_buf[1] = (uint8_t)((seq >> 8) & 0xFFU);
@@ -88,5 +102,7 @@ size_t tb_adpcm_encode_packet(
         out_buf[pos++] = (uint8_t)(lo | (hi << 4));
     }
 
+    st->predictor = predictor;
+    st->index = index;
     return pos;
 }

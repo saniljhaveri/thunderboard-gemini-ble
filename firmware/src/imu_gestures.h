@@ -21,14 +21,29 @@
 #define TB_POSTURE_FACE_DOWN 3U
 #define TB_POSTURE_MOVING    4U
 
+/* Recommended accelerometer sample rate for the detector (taps are ~10-30 ms spikes). */
+#define TB_IMU_SAMPLE_PERIOD_MS 10
+
 struct tb_imu_detector {
     bool is_face_down;
     bool is_raised;
     uint8_t last_posture;
-    int64_t last_tap_ms;
     int64_t last_gesture_ms;
+
+    /* jerk-based tap detection */
+    bool has_prev;
+    int16_t prev_ax;
+    int16_t prev_ay;
+    int16_t prev_az;
+    int64_t last_tap_ms;     /* first tap of a candidate double-tap, 0 = none */
+    int64_t tap_refractory_until_ms;
+
+    /* shake detection: count rising edges into a high-g region */
+    bool shake_high;
     uint8_t shake_peaks;
     int64_t shake_window_start_ms;
+    int64_t last_shake_ms;
+    int64_t last_posture_ms;
 };
 
 struct tb_imu_event {

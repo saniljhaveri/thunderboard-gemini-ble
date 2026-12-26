@@ -60,9 +60,10 @@ object ThunderboardProtocol {
     }
 
     enum class MicControl(val code: Byte) {
-        AUTO_IMU(0),
-        FORCE_STREAM_ON(1),
-        FORCE_MUTE(2)
+        NO_CHANGE(0),
+        STREAM_ON(1),
+        MUTE(2),
+        STREAM_OFF(3)
     }
 
     fun decodeAudioPacket(packet: ByteArray): DecodedAudio? {
@@ -134,7 +135,7 @@ object ThunderboardProtocol {
         return ImuEvent(gesture, posture, ax, ay, az, batteryMv)
     }
 
-    fun encodeLedCommand(mode: LedMode, micControl: MicControl = MicControl.AUTO_IMU): ByteArray {
+    fun encodeLedCommand(mode: LedMode, micControl: MicControl = MicControl.NO_CHANGE): ByteArray {
         return byteArrayOf(
             mode.code,
             mode.r.toByte(),

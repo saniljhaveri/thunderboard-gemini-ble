@@ -36,9 +36,7 @@
       margin-bottom: 12px;
     }
     .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
-    input {
-      flex: 1;
-      min-width: 180px;
+    input, select {
       background: var(--bg);
       color: var(--text);
       border: 1px solid var(--border);
@@ -46,6 +44,8 @@
       padding: 10px;
       font-size: 0.9rem;
     }
+    input { flex: 1; min-width: 160px; }
+    .hint { color: var(--muted); font-size: 0.75rem; margin: 6px 0 0; }
     button {
       background: var(--accent);
       color: #061018;
@@ -85,13 +85,24 @@
 
   <div class="card">
     <div class="row" style="margin-bottom: 8px;">
+      <select id="authMode" aria-label="Authentication mode">
+        <option value="api_key">API Key</option>
+        <option value="ephemeral_token">Ephemeral Token</option>
+      </select>
       <input id="apiKey" type="password" placeholder="Gemini API Key (saved locally)" />
+    </div>
+    <div class="row" style="margin-bottom: 8px;">
+      <input id="modelInput" type="text" placeholder="Model (e.g. gemini-live-1)" />
       <button id="connectGemini">Connect Gemini</button>
     </div>
     <div class="row">
       <button id="pairBle">Pair BRD4166A (BLE)</button>
       <button id="disconnectAll" class="secondary">Disconnect</button>
     </div>
+    <p class="hint">
+      Production tip: mint short-lived tokens server-side via <code>/v1beta/auth_tokens</code> and pick
+      <strong>Ephemeral Token</strong> so your API key stays off the phone browser.
+    </p>
   </div>
 
   <div class="card">
@@ -112,21 +123,37 @@
 
   <div class="card">
     <div style="font-size: 0.85rem; font-weight: 600; margin-bottom: 6px;">Live Event & Transcript Log</div>
-    <div id="log" class="log">Ready. Enter your Gemini API key and pair BRD4166A over BLE.</div>
+    <div id="log" class="log">Ready. Enter your Gemini API key (or ephemeral token) and pair BRD4166A over BLE.</div>
   </div>
 
   <script type="module">
-    import { GeminiLiveClient } from "./gemini-live.js";
+    import { GeminiLiveClient, DEFAULT_GEMINI_LIVE_MODEL } from "./gemini-live.js";
     import { ThunderboardBleBridge } from "./ble-bridge.js";
 
+    const authModeSelect = document.getElementById("authMode");
     const apiKeyInput = document.getElementById("apiKey");
+    const modelInput = document.getElementById("modelInput");
     const logEl = document.getElementById("log");
     const blePill = document.getElementById("blePill");
     const geminiPill = document.getElementById("geminiPill");
     const posturePill = document.getElementById("posturePill");
     const gesturePill = document.getElementById("gesturePill");
 
+    authModeSelect.value = localStorage.getItem("tb_gemini_auth_mode") || "api_key";
     apiKeyInput.value = localStorage.getItem("tb_gemini_api_key") || "";
+    modelInput.value = localStorage.getItem("tb_gemini_model") || DEFAULT_GEMINI_LIVE_MODEL;
+
+    function syncAuthPlaceholder() {
+      apiKeyInput.placeholder =
+        authModeSelect.value === "ephemeral_token"
+          ? "Ephemeral Token (from /v1beta/auth_tokens)"
+          : "Gemini API Key (saved locally)";
+    }
+    syncAuthPlaceholder();
+    authModeSelect.onchange = () => {
+      localStorage.setItem("tb_gemini_auth_mode", authModeSelect.value);
+      syncAuthPlaceholder();
+    };
 
     function log(line) {
       const ts = new Date().toLocaleTimeString();
@@ -135,14 +162,16 @@
 
     let ble;
     const gemini = new GeminiLiveClient({
+      model: modelInput.value,
       onState: (state) => {
         geminiPill.textContent = `Gemini: ${state}`;
-        if (state === "speaking") ble.writeLed("speaking", "auto_imu");
-        else if (state === "ready") {
+        if (state === "speaking") {
+          ble.writeLed("speaking", "no_change");
+        } else if (state === "ready") {
           const mode = ble.state.muted ? "muted" : ble.state.listening ? "listening" : "idle";
-          ble.writeLed(mode, "auto_imu");
+          ble.writeLed(mode, "no_change");
         } else if (state === "connecting") {
-          ble.writeLed("thinking", "auto_imu");
+          ble.writeLed("thinking", "no_change");
         }
       },
       onTranscript: (text) => log(`Gemini: ${text}`),
@@ -152,7 +181,7 @@
           const rgb = (args.r != null && args.g != null && args.b != null)
             ? [args.r, args.g, args.b]
             : null;
-          await ble.writeLed(args.mode || "idle", "auto_imu", rgb);
+          await ble.writeLed(args.mode || "idle", "no_change", rgb);
           return { ok: true, applied_mode: args.mode };
         }
         if (name === "get_thunderboard_status") {
@@ -162,7 +191,7 @@
       },
       onError: (err) => {
         log(`Error: ${err}`);
-        ble.writeLed("error", "auto_imu");
+        ble.writeLed("error", "no_change");
       },
     });
 
@@ -175,30 +204,30 @@
         case "raise_to_talk":
           if (!ble.state.muted) {
             ble.state.listening = true;
-            ble.writeLed("listening", "force_stream_on");
+            ble.writeLed("listening", "stream_on");
           }
           break;
         case "lower_idle":
           ble.state.listening = false;
           gemini.sendAudioStreamEnd();
-          ble.writeLed("thinking", "auto_imu");
+          ble.writeLed("thinking", "stream_off");
           break;
         case "flip_face_down":
           ble.state.listening = false;
           ble.state.muted = true;
           gemini.interruptPlayback();
           gemini.sendAudioStreamEnd();
-          ble.writeLed("muted", "force_mute");
+          ble.writeLed("muted", "mute");
           break;
         case "flip_face_up":
           ble.state.muted = false;
-          ble.writeLed("idle", "auto_imu");
+          ble.writeLed("idle", "stream_off");
           break;
         case "shake":
           ble.state.listening = false;
           gemini.interruptPlayback();
           gemini.sendAudioStreamEnd();
-          ble.writeLed("idle", "auto_imu");
+          ble.writeLed("idle", "stream_off");
           break;
         case "double_tap":
         case "button0_press":
@@ -207,8 +236,13 @@
           if (!ble.state.listening) gemini.sendAudioStreamEnd();
           ble.writeLed(
             ble.state.listening ? "listening" : "idle",
-            ble.state.listening ? "force_stream_on" : "auto_imu"
+            ble.state.listening ? "stream_on" : "stream_off"
           );
+          break;
+        case "orientation_sample":
+          if (gemini.isReady && posture && posture !== "unknown") {
+            gemini.sendImuContext(`Board posture changed to ${posture}.`);
+          }
           break;
       }
     }
@@ -227,17 +261,35 @@
       onLog: log,
     });
 
+    function saveSettings() {
+      localStorage.setItem("tb_gemini_auth_mode", authModeSelect.value);
+      localStorage.setItem("tb_gemini_model", modelInput.value.trim() || DEFAULT_GEMINI_LIVE_MODEL);
+      if (authModeSelect.value === "api_key") {
+        localStorage.setItem("tb_gemini_api_key", apiKeyInput.value.trim());
+      }
+    }
+
     document.getElementById("connectGemini").onclick = () => {
-      localStorage.setItem("tb_gemini_api_key", apiKeyInput.value.trim());
-      gemini.connect(apiKeyInput.value);
+      // Unlock Web Audio synchronously within the click gesture (required on iOS).
+      gemini.ensureAudioContext();
+      saveSettings();
+      gemini.connect(apiKeyInput.value, {
+        authMode: authModeSelect.value,
+        model: modelInput.value,
+      });
     };
 
     document.getElementById("pairBle").onclick = async () => {
+      // Unlock Web Audio before awaiting BLE pairing so iOS retains user activation.
+      gemini.ensureAudioContext();
       try {
-        localStorage.setItem("tb_gemini_api_key", apiKeyInput.value.trim());
+        saveSettings();
         await ble.connect();
         if (apiKeyInput.value.trim() && !gemini.isReady) {
-          gemini.connect(apiKeyInput.value);
+          gemini.connect(apiKeyInput.value, {
+            authMode: authModeSelect.value,
+            model: modelInput.value,
+          });
         }
       } catch (e) {
         log(`BLE error: ${e.message}`);
@@ -250,7 +302,10 @@
     };
 
     document.querySelectorAll("[data-sim]").forEach((btn) => {
-      btn.onclick = () => handleGesture(btn.dataset.sim, "simulated");
+      btn.onclick = () => {
+        gemini.ensureAudioContext();
+        handleGesture(btn.dataset.sim, "simulated");
+      };
     });
   </script>
 </body>

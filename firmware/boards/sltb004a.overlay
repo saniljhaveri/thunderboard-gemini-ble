@@ -1,0 +1,19 @@
+/*
+ * BRD4166A (Thunderboard Sense 2) sensor power-enable pins.
+ * Picked up automatically by Zephyr for `west build -b sltb004a`.
+ *
+ * Sources: UG309 Thunderboard Sense 2 User's Guide, fig. 3.11:
+ *   ICS-43434 MIC_ENABLE = PF10, SD = PC7 (US1_RX#11), SCK = PC8 (US1_CLK#11),
+ *   WS = PC9 (US1_CS#11).
+ *   ICM-20648 IMU_ENABLE = PF8 (verify against the BRD4166A schematic for your
+ *   board revision before relying on it).
+ *
+ * The mic and IMU are unpowered until these pins are driven high, which is why
+ * a sensor driver alone is not enough on this board.
+ */
+/ {
+	zephyr,user {
+		mic-en-gpios = <&gpiof 10 GPIO_ACTIVE_HIGH>;
+		imu-en-gpios = <&gpiof 8 GPIO_ACTIVE_HIGH>;
+	};
+};

@@ -1,0 +1,31 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Validate protocol JSON
+        run: jq . protocol/thunderboard-ble-protocol.json > /dev/null
+
+      - name: Build and run host C firmware tests
+        run: |
+          gcc -std=c11 -Wall -Wextra -Werror -Ifirmware/src \
+            tests/host/test_firmware.c \
+            firmware/src/adpcm.c \
+            firmware/src/imu_gestures.c \
+            -lm -o /tmp/test_firmware
+          /tmp/test_firmware --dump /tmp/c_adpcm.bin
+
+      - name: Run Web Bridge JS tests and C->JS wire cross-check
+        run: node phone-bridge-web/test-adpcm.mjs /tmp/c_adpcm.bin

@@ -1,6 +1,6 @@
 {
   "name": "Thunderboard Sense 2 (BRD4166A) Gemini Voice + IMU Extension",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "board": "BRD4166A / SLTB004A (EFR32MG12 + ICS-43434 + ICM-20648)",
   "device_name_prefix": "Thunderboard-Gemini",
   "preferred_mtu": 247,
@@ -11,7 +11,12 @@
     "codec": "ima_adpcm_4bit",
     "frame_ms": 20,
     "samples_per_packet": 320,
-    "encoded_bytes_per_packet": 166
+    "encoded_bytes_per_packet": 166,
+    "header_bytes": 6,
+    "flags": {
+      "bit0": "end_of_utterance",
+      "bit1": "voice_active"
+    }
   },
   "gatt": {
     "service_uuid": "7e570001-b4d4-4166-a000-000000000001",
@@ -30,6 +35,13 @@
     "8": "Button1Press",
     "9": "OrientationSample"
   },
+  "postures": {
+    "0": "Unknown",
+    "1": "OnDesk",
+    "2": "InHand",
+    "3": "FaceDown",
+    "4": "Moving"
+  },
   "led_modes": {
     "0": "Idle",
     "1": "Listening",
@@ -38,5 +50,11 @@
     "4": "Muted",
     "5": "Alert",
     "6": "Error"
+  },
+  "mic_control": {
+    "0": "NoChange",
+    "1": "StreamOn",
+    "2": "Mute",
+    "3": "StreamOff"
   }
 }

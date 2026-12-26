@@ -4,6 +4,7 @@
 #include <zephyr/bluetooth/conn.h>
 #include <zephyr/bluetooth/gatt.h>
 #include <zephyr/bluetooth/uuid.h>
+#include <zephyr/kernel.h>
 #include <zephyr/logging/log.h>
 
 LOG_MODULE_REGISTER(tb_ble_voice, LOG_LEVEL_INF);
@@ -45,9 +46,11 @@ static ssize_t on_led_write(
 {
     ARG_UNUSED(conn);
     ARG_UNUSED(attr);
-    ARG_UNUSED(offset);
     ARG_UNUSED(flags);
 
+    if (offset != 0U) {
+        return BT_GATT_ERR(BT_ATT_ERR_INVALID_OFFSET);
+    }
     if (len < 6U) {
         return BT_GATT_ERR(BT_ATT_ERR_INVALID_ATTRIBUTE_LEN);
     }
@@ -85,6 +88,17 @@ static const struct bt_data sd[] = {
     BT_DATA(BT_DATA_NAME_COMPLETE, CONFIG_BT_DEVICE_NAME, sizeof(CONFIG_BT_DEVICE_NAME) - 1),
 };
 
+static struct k_work adv_restart_work;
+
+static void adv_restart_handler(struct k_work *work)
+{
+    ARG_UNUSED(work);
+    int err = bt_le_adv_start(BT_LE_ADV_CONN_FAST_1, ad, ARRAY_SIZE(ad), sd, ARRAY_SIZE(sd));
+    if (err && err != -EALREADY) {
+        LOG_ERR("Advertising restart failed: %d", err);
+    }
+}
+
 static void on_connected(struct bt_conn *conn, uint8_t err)
 {
     if (err) {
@@ -92,34 +106,48 @@ static void on_connected(struct bt_conn *conn, uint8_t err)
         return;
     }
     active_conn = bt_conn_ref(conn);
+
+    /* 2M PHY + max data length + 7.5-15 ms interval: 166-byte audio notifications
+     * every 20 ms need ~66 kbit/s which the default 1M PHY / 27-byte PDUs /
+     * 30-50 ms phone interval cannot sustain reliably. The phone may refuse. */
     const struct bt_conn_le_phy_param phy_param = {
         .options = BT_CONN_LE_PHY_OPT_NONE,
         .pref_tx_phy = BT_GAP_LE_PHY_2M,
         .pref_rx_phy = BT_GAP_LE_PHY_2M,
     };
     (void)bt_conn_le_phy_update(conn, &phy_param);
+    (void)bt_conn_le_data_len_update(conn, BT_LE_DATA_LEN_PARAM_MAX);
+    (void)bt_conn_le_param_update(conn, BT_LE_CONN_PARAM(6, 12, 0, 400));
 }
 
 static void on_disconnected(struct bt_conn *conn, uint8_t reason)
 {
     ARG_UNUSED(conn);
-    ARG_UNUSED(reason);
+    LOG_INF("Disconnected (reason 0x%02x)", reason);
+    audio_notify_on = false;
+    imu_notify_on = false;
     if (active_conn) {
         bt_conn_unref(active_conn);
         active_conn = NULL;
     }
-    audio_notify_on = false;
-    imu_notify_on = false;
+}
+
+/* Called once the connection object is freed: the documented point to re-advertise. */
+static void on_recycled(void)
+{
+    k_work_submit(&adv_restart_work);
 }
 
 BT_CONN_CB_DEFINE(tb_conn_callbacks) = {
     .connected = on_connected,
     .disconnected = on_disconnected,
+    .recycled = on_recycled,
 };
 
 int tb_ble_voice_init(tb_led_cmd_cb_t led_cb)
 {
     led_cmd_callback = led_cb;
+    k_work_init(&adv_restart_work, adv_restart_handler);
     int err = bt_enable(NULL);
     if (err) {
         return err;
@@ -131,9 +159,24 @@ bool tb_ble_is_connected(void) { return active_conn != NULL; }
 bool tb_ble_audio_notify_enabled(void) { return active_conn != NULL && audio_notify_on; }
 bool tb_ble_imu_notify_enabled(void) { return active_conn != NULL && imu_notify_on; }
 
+size_t tb_ble_audio_max_samples(void)
+{
+    if (!active_conn) {
+        return 0;
+    }
+    /* ATT notification payload = MTU - 3; audio packet = 6-byte header + samples/2. */
+    uint16_t mtu = bt_gatt_get_mtu(active_conn);
+    if (mtu < 3U + 6U + 1U) {
+        return 0;
+    }
+    size_t samples = (size_t)(mtu - 3U - 6U) * 2U;
+    return samples > 320U ? 320U : samples;
+}
+
 int tb_ble_notify_audio(const uint8_t *data, size_t len)
 {
     if (!tb_ble_audio_notify_enabled()) return -ENOTCONN;
+    if (len > (size_t)(bt_gatt_get_mtu(active_conn) - 3U)) return -EMSGSIZE;
     return bt_gatt_notify(active_conn, &tb_voice_svc.attrs[2], data, len);
 }
 

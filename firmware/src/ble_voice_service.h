@@ -18,6 +18,8 @@ int tb_ble_voice_init(tb_led_cmd_cb_t led_cb);
 bool tb_ble_is_connected(void);
 bool tb_ble_audio_notify_enabled(void);
 bool tb_ble_imu_notify_enabled(void);
+/* Max PCM samples that fit in one audio notification for the current ATT MTU (<=320). */
+size_t tb_ble_audio_max_samples(void);
 int tb_ble_notify_audio(const uint8_t *data, size_t len);
 int tb_ble_notify_imu(const uint8_t data[10]);
 
