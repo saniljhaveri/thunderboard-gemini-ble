@@ -1,0 +1,257 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Thunderboard Sense 2 — Gemini Voice Bridge</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0d1117;
+      --card: #161b22;
+      --border: #30363d;
+      --text: #e6edf3;
+      --muted: #8b949e;
+      --accent: #38bdf8;
+      --danger: #f85149;
+      --ok: #3fb950;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      padding: 16px;
+      max-width: 560px;
+      margin-inline: auto;
+    }
+    h1 { font-size: 1.25rem; margin: 0 0 4px; }
+    .sub { color: var(--muted); font-size: 0.85rem; margin: 0 0 16px; }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 14px;
+      margin-bottom: 12px;
+    }
+    .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+    input {
+      flex: 1;
+      min-width: 180px;
+      background: var(--bg);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px;
+      font-size: 0.9rem;
+    }
+    button {
+      background: var(--accent);
+      color: #061018;
+      border: none;
+      border-radius: 8px;
+      padding: 10px 14px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    button.secondary {
+      background: transparent;
+      color: var(--text);
+      border: 1px solid var(--border);
+    }
+    button.danger { background: var(--danger); color: #fff; }
+    .pill {
+      display: inline-block;
+      padding: 4px 10px;
+      border-radius: 999px;
+      font-size: 0.78rem;
+      background: #21262d;
+      border: 1px solid var(--border);
+    }
+    .log {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 0.8rem;
+      max-height: 220px;
+      overflow-y: auto;
+      white-space: pre-wrap;
+      color: var(--muted);
+    }
+  </style>
+</head>
+<body>
+  <h1>Thunderboard Sense 2 × Gemini Live</h1>
+  <p class="sub">Standalone BLE Phone Bridge for Silicon Labs BRD4166A (Mic + 6-Axis IMU + RGB LEDs)</p>
+
+  <div class="card">
+    <div class="row" style="margin-bottom: 8px;">
+      <input id="apiKey" type="password" placeholder="Gemini API Key (saved locally)" />
+      <button id="connectGemini">Connect Gemini</button>
+    </div>
+    <div class="row">
+      <button id="pairBle">Pair BRD4166A (BLE)</button>
+      <button id="disconnectAll" class="secondary">Disconnect</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="row" style="margin-bottom: 8px;">
+      <span class="pill" id="blePill">BLE: Disconnected</span>
+      <span class="pill" id="geminiPill">Gemini: Disconnected</span>
+      <span class="pill" id="posturePill">Posture: unknown</span>
+      <span class="pill" id="gesturePill">Gesture: —</span>
+    </div>
+    <div class="row">
+      <button class="secondary" data-sim="raise_to_talk">Sim: Raise-to-Talk</button>
+      <button class="secondary" data-sim="lower_idle">Sim: Lower</button>
+      <button class="danger" data-sim="flip_face_down">Sim: Flip Mute</button>
+      <button class="secondary" data-sim="flip_face_up">Sim: Unmute</button>
+      <button class="secondary" data-sim="shake">Sim: Shake Cancel</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <div style="font-size: 0.85rem; font-weight: 600; margin-bottom: 6px;">Live Event & Transcript Log</div>
+    <div id="log" class="log">Ready. Enter your Gemini API key and pair BRD4166A over BLE.</div>
+  </div>
+
+  <script type="module">
+    import { GeminiLiveClient } from "./gemini-live.js";
+    import { ThunderboardBleBridge } from "./ble-bridge.js";
+
+    const apiKeyInput = document.getElementById("apiKey");
+    const logEl = document.getElementById("log");
+    const blePill = document.getElementById("blePill");
+    const geminiPill = document.getElementById("geminiPill");
+    const posturePill = document.getElementById("posturePill");
+    const gesturePill = document.getElementById("gesturePill");
+
+    apiKeyInput.value = localStorage.getItem("tb_gemini_api_key") || "";
+
+    function log(line) {
+      const ts = new Date().toLocaleTimeString();
+      logEl.textContent = `[${ts}] ${line}\n` + logEl.textContent;
+    }
+
+    let ble;
+    const gemini = new GeminiLiveClient({
+      onState: (state) => {
+        geminiPill.textContent = `Gemini: ${state}`;
+        if (state === "speaking") ble.writeLed("speaking", "auto_imu");
+        else if (state === "ready") {
+          const mode = ble.state.muted ? "muted" : ble.state.listening ? "listening" : "idle";
+          ble.writeLed(mode, "auto_imu");
+        } else if (state === "connecting") {
+          ble.writeLed("thinking", "auto_imu");
+        }
+      },
+      onTranscript: (text) => log(`Gemini: ${text}`),
+      onToolCall: async (name, args) => {
+        log(`Gemini called tool: ${name}(${JSON.stringify(args)})`);
+        if (name === "set_thunderboard_led") {
+          const rgb = (args.r != null && args.g != null && args.b != null)
+            ? [args.r, args.g, args.b]
+            : null;
+          await ble.writeLed(args.mode || "idle", "auto_imu", rgb);
+          return { ok: true, applied_mode: args.mode };
+        }
+        if (name === "get_thunderboard_status") {
+          return { ...ble.state };
+        }
+        return { error: `Unknown tool: ${name}` };
+      },
+      onError: (err) => {
+        log(`Error: ${err}`);
+        ble.writeLed("error", "auto_imu");
+      },
+    });
+
+    function handleGesture(gesture, posture = ble.state.posture) {
+      gesturePill.textContent = `Gesture: ${gesture}`;
+      posturePill.textContent = `Posture: ${posture}`;
+      log(`IMU gesture: ${gesture} (${posture})`);
+
+      switch (gesture) {
+        case "raise_to_talk":
+          if (!ble.state.muted) {
+            ble.state.listening = true;
+            ble.writeLed("listening", "force_stream_on");
+          }
+          break;
+        case "lower_idle":
+          ble.state.listening = false;
+          gemini.sendAudioStreamEnd();
+          ble.writeLed("thinking", "auto_imu");
+          break;
+        case "flip_face_down":
+          ble.state.listening = false;
+          ble.state.muted = true;
+          gemini.interruptPlayback();
+          gemini.sendAudioStreamEnd();
+          ble.writeLed("muted", "force_mute");
+          break;
+        case "flip_face_up":
+          ble.state.muted = false;
+          ble.writeLed("idle", "auto_imu");
+          break;
+        case "shake":
+          ble.state.listening = false;
+          gemini.interruptPlayback();
+          gemini.sendAudioStreamEnd();
+          ble.writeLed("idle", "auto_imu");
+          break;
+        case "double_tap":
+        case "button0_press":
+          ble.state.listening = !ble.state.listening;
+          ble.state.muted = false;
+          if (!ble.state.listening) gemini.sendAudioStreamEnd();
+          ble.writeLed(
+            ble.state.listening ? "listening" : "idle",
+            ble.state.listening ? "force_stream_on" : "auto_imu"
+          );
+          break;
+      }
+    }
+
+    ble = new ThunderboardBleBridge({
+      onStatus: (st) => {
+        blePill.textContent = st.connected ? `BLE: ${st.deviceName}` : "BLE: Disconnected";
+        posturePill.textContent = `Posture: ${st.posture}`;
+        if (st.lastGesture) gesturePill.textContent = `Gesture: ${st.lastGesture}`;
+      },
+      onAudioPcm16k: (decoded) => {
+        gemini.sendPcm16k(decoded.pcm16Le);
+        if (decoded.endOfUtterance) gemini.sendAudioStreamEnd();
+      },
+      onImuEvent: (evt) => handleGesture(evt.gesture, evt.posture),
+      onLog: log,
+    });
+
+    document.getElementById("connectGemini").onclick = () => {
+      localStorage.setItem("tb_gemini_api_key", apiKeyInput.value.trim());
+      gemini.connect(apiKeyInput.value);
+    };
+
+    document.getElementById("pairBle").onclick = async () => {
+      try {
+        localStorage.setItem("tb_gemini_api_key", apiKeyInput.value.trim());
+        await ble.connect();
+        if (apiKeyInput.value.trim() && !gemini.isReady) {
+          gemini.connect(apiKeyInput.value);
+        }
+      } catch (e) {
+        log(`BLE error: ${e.message}`);
+      }
+    };
+
+    document.getElementById("disconnectAll").onclick = () => {
+      ble.disconnect();
+      gemini.disconnect();
+    };
+
+    document.querySelectorAll("[data-sim]").forEach((btn) => {
+      btn.onclick = () => handleGesture(btn.dataset.sim, "simulated");
+    });
+  </script>
+</body>
+</html>

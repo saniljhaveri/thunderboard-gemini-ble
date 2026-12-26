@@ -1,0 +1,16 @@
+# Zephyr / C build artifacts
+build/
+*.o
+*.elf
+*.bin
+*.hex
+
+# Editor & OS files
+.DS_Store
+*.swp
+.vscode/
+.idea/
+
+# Local secrets / env
+.env
+.env.local

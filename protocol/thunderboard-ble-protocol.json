@@ -1,0 +1,42 @@
+{
+  "name": "Thunderboard Sense 2 (BRD4166A) Gemini Voice + IMU Extension",
+  "version": "1.0.0",
+  "board": "BRD4166A / SLTB004A (EFR32MG12 + ICS-43434 + ICM-20648)",
+  "device_name_prefix": "Thunderboard-Gemini",
+  "preferred_mtu": 247,
+  "preferred_phy": "2M",
+  "audio": {
+    "sample_rate_hz": 16000,
+    "channels": 1,
+    "codec": "ima_adpcm_4bit",
+    "frame_ms": 20,
+    "samples_per_packet": 320,
+    "encoded_bytes_per_packet": 166
+  },
+  "gatt": {
+    "service_uuid": "7e570001-b4d4-4166-a000-000000000001",
+    "audio_stream_char_uuid": "7e570002-b4d4-4166-a000-000000000001",
+    "imu_event_char_uuid": "7e570003-b4d4-4166-a000-000000000001",
+    "led_control_char_uuid": "7e570004-b4d4-4166-a000-000000000001"
+  },
+  "imu_events": {
+    "1": "RaiseToTalk",
+    "2": "LowerIdle",
+    "3": "FlipFaceDown",
+    "4": "FlipFaceUp",
+    "5": "DoubleTap",
+    "6": "Shake",
+    "7": "Button0Press",
+    "8": "Button1Press",
+    "9": "OrientationSample"
+  },
+  "led_modes": {
+    "0": "Idle",
+    "1": "Listening",
+    "2": "Thinking",
+    "3": "Speaking",
+    "4": "Muted",
+    "5": "Alert",
+    "6": "Error"
+  }
+}
